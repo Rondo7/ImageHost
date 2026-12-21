@@ -7,6 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:ital,wght@0,300;0,400;0,500;0,600;1,300&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/frontend/style.css">
+<script src="/frontend/navigation.js" defer></script>
 </head>
 <body>
 
@@ -100,6 +101,9 @@
   <div class="bar">
     <div class="bar-count" id="barCount">—</div>
     <div class="bar-actions">
+      <span class="bar-count" id="loadedCount" aria-live="polite">已加载 0 张</span>
+      <button class="btn btn-bulk" id="selectLoadedBtn" onclick="selectLoadedImages()" title="仅选择当前已加载的图片，不包含尚未加载的图片" disabled>选择已加载</button>
+      <button class="btn btn-bulk" id="invertLoadedBtn" onclick="invertLoadedSelection()" title="反转当前已加载图片的勾选状态" disabled>反选</button>
       <div class="bulk-actions" id="bulkActions">
         <span class="bulk-count" id="bulkCount">已选 0</span>
         <button class="btn btn-bulk" onclick="batchCopyUrls()">复制 URL</button>
@@ -869,6 +873,7 @@ async function loadImgs(reset=false){
     scrolledForMore=false;
     clearSelection();
     imgs=[];
+    updateSelectionUI();
     virtualPositions=[];
     renderedCards.clear();
     cancelAnimationFrame(virtualRAF);
@@ -916,6 +921,7 @@ async function loadImgs(reset=false){
     if(seq===loadSeq){
       document.getElementById('spinner').classList.remove('on');
       loading=false;
+      updateSelectionUI();
       scheduleGalleryLayout();
     }
   }
@@ -1151,7 +1157,24 @@ function imageById(id){
 function selectedImages(){
   return [...selectedIds].map(imageById).filter(Boolean);
 }
+function selectLoadedImages(){
+  imgs.forEach(img=>selectedIds.add(Number(img.id)));
+  updateSelectionUI();
+}
+function invertLoadedSelection(){
+  imgs.forEach(img=>{
+    const id = Number(img.id);
+    if(selectedIds.has(id)) selectedIds.delete(id);
+    else selectedIds.add(id);
+  });
+  updateSelectionUI();
+}
 function updateSelectionUI(){
+  const loaded = imgs.length;
+  const selectedLoaded = imgs.filter(img=>selectedIds.has(Number(img.id))).length;
+  document.getElementById('loadedCount').textContent = `已加载 ${loaded} 张 · 已选 ${selectedLoaded} 张`;
+  document.getElementById('selectLoadedBtn').disabled = !loaded || selectedLoaded===loaded;
+  document.getElementById('invertLoadedBtn').disabled = !loaded;
   document.querySelectorAll('#gallery .card').forEach(card=>{
     const on = selectedIds.has(Number(card.dataset.id));
     card.classList.toggle('selected', on);
