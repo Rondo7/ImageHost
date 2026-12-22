@@ -257,55 +257,11 @@ func (db *DB) GetImageTags(imageID int64) ([]string, error) {
 // GetRandomImage selects a random image excluding a specific ID to prevent
 // getting the same image twice in a row. excludeID=0 means no exclusion.
 func (db *DB) GetRandomImage(tags []string, excludeID int64) (*Image, error) {
-	var query string
-	var args []interface{}
-
-	if len(tags) > 0 {
-		placeholders := ""
-		for i, t := range tags {
-			if i > 0 {
-				placeholders += ","
-			}
-			placeholders += "?"
-			args = append(args, t)
-		}
-		nTags := len(tags)
-		args = append(args, nTags)
-
-		excludeClause := ""
-		if excludeID > 0 {
-			excludeClause = " AND i.id != ?"
-			args = append(args, excludeID)
-		}
-
-		query = `SELECT id, filename, title, description, webp_path, orig_path, is_gif, width, height, size, created_at
-			FROM images i
-			WHERE (
-				SELECT COUNT(DISTINCT t.name) FROM image_tags it JOIN tags t ON t.id = it.tag_id
-				WHERE it.image_id = i.id AND t.name IN (` + placeholders + `)
-			) = ?` + excludeClause + `
-			ORDER BY RANDOM() LIMIT 1`
-	} else {
-		excludeClause := ""
-		if excludeID > 0 {
-			excludeClause = "WHERE id != ? "
-			args = append(args, excludeID)
-		}
-		query = `SELECT id, filename, title, description, webp_path, orig_path, is_gif, width, height, size, created_at
-			FROM images ` + excludeClause + `ORDER BY RANDOM() LIMIT 1`
+	var excluded map[int64]bool
+	if excludeID > 0 {
+		excluded = map[int64]bool{excludeID: true}
 	}
-
-	img := &Image{}
-	err := db.QueryRow(query, args...).Scan(
-		&img.ID, &img.Filename, &img.Title, &img.Description, &img.WebpPath, &img.OrigPath,
-		&img.IsGif, &img.Width, &img.Height, &img.Size, &img.CreatedAt,
-	)
-	if err != nil {
-		return nil, err
-	}
-	tags2, _ := db.GetImageTags(img.ID)
-	img.Tags = tags2
-	return img, nil
+	return db.GetRandomImageExcluding(tags, excluded)
 }
 
 func (db *DB) GetAllTags() ([]*Tag, error) {
@@ -349,50 +305,45 @@ func (db *DB) DeleteImage(id int64) (*Image, error) {
 // GetRandomImageExcluding selects a random image that is NOT in the excluded set.
 // Used by the JSON multi-image endpoint to avoid duplicates within a single response.
 func (db *DB) GetRandomImageExcluding(tags []string, excluded map[int64]bool) (*Image, error) {
-	// Build exclusion list
-	excIDs := make([]int64, 0, len(excluded))
-	for id := range excluded {
-		excIDs = append(excIDs, id)
+	// Keep NSFW filtering independent of the ID exclusions, which may be
+	// cleared when a batch runs out of distinct images.
+	nsfw := false
+	otherTags := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		if strings.EqualFold(strings.TrimSpace(tag), "NSFW") {
+			nsfw = true
+		} else {
+			otherTags = append(otherTags, tag)
+		}
 	}
 
-	var excClause string
-	var excArgs []interface{}
-	if len(excIDs) > 0 {
-		ph := make([]string, len(excIDs))
-		for i, id := range excIDs {
-			ph[i] = "?"
-			excArgs = append(excArgs, id)
-		}
-		excClause = " AND id NOT IN (" + strings.Join(ph, ",") + ")"
-	}
-
-	var query string
-	var args []interface{}
-
-	if len(tags) > 0 {
-		placeholders := ""
-		for i, t := range tags {
-			if i > 0 {
-				placeholders += ","
-			}
-			placeholders += "?"
-			args = append(args, t)
-		}
-		nTags := len(tags)
-		args = append(args, nTags)
-		args = append(args, excArgs...)
-
-		query = `SELECT id, filename, title, description, webp_path, orig_path, is_gif, width, height, size, created_at
-			FROM images i
-			WHERE (SELECT COUNT(DISTINCT t.name) FROM image_tags it JOIN tags t ON t.id = it.tag_id
-			WHERE it.image_id = i.id AND t.name IN (` + placeholders + `)) = ?` +
-			excClause + ` ORDER BY RANDOM() LIMIT 1`
+	where, args := buildImageTagWhere(otherTags, nil)
+	if where == "" {
+		where = "WHERE "
 	} else {
-		args = excArgs
-		query = `SELECT id, filename, title, description, webp_path, orig_path, is_gif, width, height, size, created_at
-			FROM images WHERE 1=1` + excClause + ` ORDER BY RANDOM() LIMIT 1`
+		where += " AND "
+	}
+	operator := "NOT IN"
+	if nsfw {
+		operator = "IN"
+	}
+	where += `i.id ` + operator + ` (
+		SELECT image_id FROM image_tags WHERE tag_id IN (
+			SELECT id FROM tags WHERE trim(name) = 'NSFW' COLLATE NOCASE
+		)
+	)`
+
+	if len(excluded) > 0 {
+		placeholders := make([]string, 0, len(excluded))
+		for id := range excluded {
+			placeholders = append(placeholders, "?")
+			args = append(args, id)
+		}
+		where += " AND i.id NOT IN (" + strings.Join(placeholders, ",") + ")"
 	}
 
+	query := `SELECT id, filename, title, description, webp_path, orig_path, is_gif, width, height, size, created_at
+		FROM images i ` + where + ` ORDER BY RANDOM() LIMIT 1`
 	img := &Image{}
 	err := db.QueryRow(query, args...).Scan(
 		&img.ID, &img.Filename, &img.Title, &img.Description, &img.WebpPath, &img.OrigPath,
@@ -401,9 +352,8 @@ func (db *DB) GetRandomImageExcluding(tags []string, excluded map[int64]bool) (*
 	if err != nil {
 		return nil, err
 	}
-	t2, _ := db.GetImageTags(img.ID)
-	img.Tags = t2
-	return img, nil
+	img.Tags, err = db.GetImageTags(img.ID)
+	return img, err
 }
 
 // GetImageByID returns a single image record by its primary key.
